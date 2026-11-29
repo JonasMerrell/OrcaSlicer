@@ -8522,7 +8522,7 @@
     "part",
     "layer_range"
    ],
-   "type": "float",
+   "type": "float_or_percent",
    "category": "Speed",
    "cli": "orca-slice --set wave_overhang_floor_print_speed=V; --set-object / job objects[].settings; job parts[].settings / --modifier; --set-range / job height_ranges[].settings"
   },
@@ -8983,6 +8983,18 @@
    "type": "float",
    "category": "Strength",
    "cli": "orca-slice --set wave_overhang_staircase_travel_lift=V; --set-object / job objects[].settings; job parts[].settings / --modifier; --set-range / job height_ranges[].settings"
+  },
+  "wave_overhang_staircase_walls": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object",
+    "part",
+    "layer_range"
+   ],
+   "type": "bool",
+   "category": "Strength",
+   "cli": "orca-slice --set wave_overhang_staircase_walls=V; --set-object / job objects[].settings; job parts[].settings / --modifier; --set-range / job height_ranges[].settings"
   },
   "wave_overhang_travel_speed": {
    "preset": "process",
