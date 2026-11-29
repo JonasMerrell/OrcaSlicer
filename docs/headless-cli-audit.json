@@ -8730,6 +8730,116 @@
    "category": "Speed",
    "cli": "orca-slice --set wave_overhang_perimeter_speed=V; --set-object / job objects[].settings; job parts[].settings / --modifier; --set-range / job height_ranges[].settings"
   },
+  "wave_overhang_pin_base_diameter": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object"
+   ],
+   "type": "float",
+   "category": "Support",
+   "cli": "orca-slice --set wave_overhang_pin_base_diameter=V; --set-object / job objects[].settings"
+  },
+  "wave_overhang_pin_edge_inset": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object"
+   ],
+   "type": "float",
+   "category": "Support",
+   "cli": "orca-slice --set wave_overhang_pin_edge_inset=V; --set-object / job objects[].settings"
+  },
+  "wave_overhang_pin_gap": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object"
+   ],
+   "type": "float",
+   "category": "Support",
+   "cli": "orca-slice --set wave_overhang_pin_gap=V; --set-object / job objects[].settings"
+  },
+  "wave_overhang_pin_min_overhang": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object"
+   ],
+   "type": "float",
+   "category": "Support",
+   "cli": "orca-slice --set wave_overhang_pin_min_overhang=V; --set-object / job objects[].settings"
+  },
+  "wave_overhang_pin_row_spacing": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object"
+   ],
+   "type": "float",
+   "category": "Support",
+   "cli": "orca-slice --set wave_overhang_pin_row_spacing=V; --set-object / job objects[].settings"
+  },
+  "wave_overhang_pin_rows": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object"
+   ],
+   "type": "int",
+   "category": "Support",
+   "cli": "orca-slice --set wave_overhang_pin_rows=V; --set-object / job objects[].settings"
+  },
+  "wave_overhang_pin_spacing": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object"
+   ],
+   "type": "float",
+   "category": "Support",
+   "cli": "orca-slice --set wave_overhang_pin_spacing=V; --set-object / job objects[].settings"
+  },
+  "wave_overhang_pin_speed": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object"
+   ],
+   "type": "float",
+   "category": "Support",
+   "cli": "orca-slice --set wave_overhang_pin_speed=V; --set-object / job objects[].settings"
+  },
+  "wave_overhang_pin_supports": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object"
+   ],
+   "type": "bool",
+   "category": "Support",
+   "cli": "orca-slice --set wave_overhang_pin_supports=V; --set-object / job objects[].settings"
+  },
+  "wave_overhang_pin_taper_angle": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object"
+   ],
+   "type": "float",
+   "category": "Support",
+   "cli": "orca-slice --set wave_overhang_pin_taper_angle=V; --set-object / job objects[].settings"
+  },
+  "wave_overhang_pin_tip_diameter": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object"
+   ],
+   "type": "float",
+   "category": "Support",
+   "cli": "orca-slice --set wave_overhang_pin_tip_diameter=V; --set-object / job objects[].settings"
+  },
   "wave_overhang_print_speed": {
    "preset": "process",
    "scopes": [
