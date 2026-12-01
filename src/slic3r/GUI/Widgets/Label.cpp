@@ -99,6 +99,33 @@ static bool fc_font_available(const char *family_name)
 }
 #endif
 
+// Linux: make the bundled fonts known to fontconfig before GTK and Pango start.
+// Pango builds its font map from the current fontconfig configuration when it first needs it.
+// Adding fonts later (wxFont::AddPrivateFont swaps a new configuration into Pango's live font map)
+// makes Pango >= 1.56 crash on the next fallback lookup, e.g. when the Preferences dialog measures
+// the language list (Chinese, Korean, Thai names). With the fonts registered here, the
+// fc_font_available() checks in initSysFont() find them and AddPrivateFont() is never called.
+// Must be called before wxEntry().
+void Label::registerBundledFonts()
+{
+#ifdef __linux__
+    if (!FcInit())
+        return;
+    FcConfig *config = FcConfigGetCurrent();
+    if (config == nullptr)
+        return;
+    const std::string fonts_dir = Slic3r::resources_dir() + "/fonts/";
+    // Added file by file: adding the directory would write a font cache for its path,
+    // which in an AppImage differs on every start.
+    for (const char *file : {"HarmonyOS_Sans_SC_Regular.ttf", "HarmonyOS_Sans_SC_Bold.ttf", "NanumGothic-Regular.ttf",
+                             "NanumGothic-Bold.ttf", "Sarabun-Medium.ttf", "Sarabun-SemiBold.ttf"}) {
+        const std::string path = fonts_dir + file;
+        if (!FcConfigAppFontAddFile(config, (const FcChar8 *) path.c_str()))
+            BOOST_LOG_TRIVIAL(warning) << "Could not register bundled font " << path;
+    }
+#endif
+}
+
 void Label::initSysFont()
 {
 #if defined(__linux__) || defined(_WIN32)
