@@ -807,6 +807,8 @@ std::string calib_retraction(Editor& ed, Model& model)
     ed.set_obj(obj, "alternate_extra_wall", new ConfigOptionBool(false));
     ed.set_obj(obj, "seam_position", new ConfigOptionEnum<SeamPosition>(spAligned));
     ed.set_obj(obj, "wall_sequence", new ConfigOptionEnum<WallSequence>(WallSequence::InnerOuter));
+    for (const char *key : { "wall_sequence_holes", "wall_sequence_contour", "wall_sequence_small_perimeters" })
+        ed.set_obj(obj, key, new ConfigOptionEnum<WallSequenceOverride>(WallSequenceOverride::Inherit));
     ed.set_obj(obj, "overhang_reverse", new ConfigOptionBool(false));
     ed.set_obj(obj, "precise_z_height", new ConfigOptionBool(false));
     ed.set_obj(obj, "seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));

@@ -285,6 +285,15 @@ enum class WallSequence {
     Count,
 };
 
+// Orca: per-feature wall sequence override. Inherit falls back to the next more general setting
+// (small perimeters -> holes / outer contour -> wall_sequence).
+enum class WallSequenceOverride {
+    Inherit,
+    InnerOuter,
+    OuterInner,
+    InnerOuterInner,
+};
+
 // Orca
 enum class WallDirection
 {
@@ -1747,6 +1756,10 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloatOrPercent,       overhang_reverse_threshold))
     ((ConfigOptionEnum<CounterboreHoleBridgingOption>, counterbore_hole_bridging))
     ((ConfigOptionEnum<WallSequence>,  wall_sequence))
+    ((ConfigOptionEnum<WallSequenceOverride>, wall_sequence_holes))
+    ((ConfigOptionEnum<WallSequenceOverride>, wall_sequence_contour))
+    ((ConfigOptionEnum<WallSequenceOverride>, wall_sequence_small_perimeters))
+    ((ConfigOptionFloat,                wall_sequence_small_perimeter_threshold))
     ((ConfigOptionBool,                is_infill_first))
     ((ConfigOptionBool,                small_area_infill_flow_compensation))
     ((ConfigOptionEnum<WallDirection>,  wall_direction))

@@ -136,3 +136,10 @@ set_tests_properties(cli_z_pins PROPERTIES
     LABELS "CLI;RequiresApp"
     SKIP_RETURN_CODE 77
     TIMEOUT 900)
+
+add_test(NAME cli_wall_sequence_per_feature
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_wall_sequence_per_feature.sh $<TARGET_FILE:OrcaSlicer> ${ORCA_CLI_TEST_PYTHON})
+set_tests_properties(cli_wall_sequence_per_feature PROPERTIES
+    LABELS "CLI;RequiresApp;WallSequencePerFeature"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 900)

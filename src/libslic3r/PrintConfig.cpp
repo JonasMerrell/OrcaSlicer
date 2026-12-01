@@ -411,6 +411,15 @@ static t_config_enum_values s_keys_map_WallSequence {
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(WallSequence)
 
 //Orca
+static t_config_enum_values s_keys_map_WallSequenceOverride {
+    { "inherit",                   int(WallSequenceOverride::Inherit) },
+    { "inner wall/outer wall",     int(WallSequenceOverride::InnerOuter) },
+    { "outer wall/inner wall",     int(WallSequenceOverride::OuterInner) },
+    { "inner-outer-inner wall",    int(WallSequenceOverride::InnerOuterInner) }
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(WallSequenceOverride)
+
+//Orca
 static t_config_enum_values s_keys_map_WallDirection{
     { "ccw",  int(WallDirection::CounterClockwise) },
     { "cw",   int(WallDirection::Clockwise)},
@@ -2817,6 +2826,50 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back(L("Inner/Outer/Inner"));
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionEnum<WallSequence>(WallSequence::InnerOuter));
+
+    // Orca: per-feature wall sequence overrides.
+    auto add_wall_sequence_override = [this](const char *key, const char *label, const char *tooltip, const char *inherit_label) {
+        ConfigOptionDef *def = this->add(key, coEnum);
+        def->label    = label;
+        def->category = L("Quality");
+        def->tooltip  = tooltip;
+        def->enum_keys_map = &ConfigOptionEnum<WallSequenceOverride>::get_enum_values();
+        def->enum_values.push_back("inherit");
+        def->enum_values.push_back("inner wall/outer wall");
+        def->enum_values.push_back("outer wall/inner wall");
+        def->enum_values.push_back("inner-outer-inner wall");
+        def->enum_labels.push_back(inherit_label);
+        def->enum_labels.push_back(L("Inner/Outer"));
+        def->enum_labels.push_back(L("Outer/Inner"));
+        def->enum_labels.push_back(L("Inner/Outer/Inner"));
+        def->mode = comAdvanced;
+        def->set_default_value(new ConfigOptionEnum<WallSequenceOverride>(WallSequenceOverride::Inherit));
+    };
+    add_wall_sequence_override("wall_sequence_holes", L("Holes walls order"),
+        L("Walls printing order for the walls around holes (the inner contours of a layer island).\n\n"
+          "Outer/Inner prints the wall that touches the hole first, against nothing, so the hole comes out closer to its "
+          "modelled size. Inner/Outer gives better overhangs and is the default for the rest of the part.\n\n"
+          "\"Same as walls\" uses the walls printing order."),
+        L("Same as walls"));
+    add_wall_sequence_override("wall_sequence_contour", L("Outer contour walls order"),
+        L("Walls printing order for the walls of the outer contour of each layer island.\n\n"
+          "\"Same as walls\" uses the walls printing order."),
+        L("Same as walls"));
+    add_wall_sequence_override("wall_sequence_small_perimeters", L("Small perimeters walls order"),
+        L("Walls printing order for holes and islands smaller than the small perimeters threshold. "
+          "Takes precedence over the holes and outer contour orders.\n\n"
+          "\"Same as holes / contour\" uses the holes or outer contour walls order."),
+        L("Same as holes / contour"));
+
+    def = this->add("wall_sequence_small_perimeter_threshold", coFloat);
+    def->label    = L("Small perimeters threshold");
+    def->category = L("Quality");
+    def->tooltip  = L("A hole or island counts as small for the small perimeters walls order when its width, measured "
+                      "along X and Y at the outer wall's surface, is at most this diameter.");
+    def->sidetext = L("mm");
+    def->min      = 0;
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(10.));
 
     def = this->add("is_infill_first",coBool);
     def->label    = L("Print infill first");
