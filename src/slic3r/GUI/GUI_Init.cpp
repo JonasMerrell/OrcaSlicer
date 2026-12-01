@@ -9,6 +9,7 @@
 #endif
 #include "slic3r/GUI/format.hpp"
 #include "slic3r/GUI/MainFrame.hpp"
+#include "slic3r/GUI/Widgets/Label.hpp"
 #include "slic3r/GUI/I18N.hpp"
 
 // To show a message box if GUI initialization ends up with an exception thrown.
@@ -49,6 +50,8 @@ int GUI_Run(GUI_InitParams &params)
 
     //BBS: remove the try-catch and let exception goto above
     try {
+        // Before wxWidgets starts GTK/Pango, see Label::registerBundledFonts().
+        ::Label::registerBundledFonts();
         //GUI::GUI_App* gui = new GUI::GUI_App(params.start_as_gcodeviewer ? GUI::GUI_App::EAppMode::GCodeViewer : GUI::GUI_App::EAppMode::Editor);
         GUI::GUI_App* gui = new GUI::GUI_App();
         //if (gui->get_app_mode() != GUI::GUI_App::EAppMode::GCodeViewer) {
