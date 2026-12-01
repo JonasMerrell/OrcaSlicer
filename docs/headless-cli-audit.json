@@ -8328,6 +8328,54 @@
    "category": "Quality",
    "cli": "orca-slice --set wall_sequence=V; --set-object / job objects[].settings; job parts[].settings / --modifier; --set-range / job height_ranges[].settings"
   },
+  "wall_sequence_contour": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object",
+    "part",
+    "layer_range"
+   ],
+   "type": "enum",
+   "category": "Quality",
+   "cli": "orca-slice --set wall_sequence_contour=V; --set-object / job objects[].settings; job parts[].settings / --modifier; --set-range / job height_ranges[].settings"
+  },
+  "wall_sequence_holes": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object",
+    "part",
+    "layer_range"
+   ],
+   "type": "enum",
+   "category": "Quality",
+   "cli": "orca-slice --set wall_sequence_holes=V; --set-object / job objects[].settings; job parts[].settings / --modifier; --set-range / job height_ranges[].settings"
+  },
+  "wall_sequence_small_perimeter_threshold": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object",
+    "part",
+    "layer_range"
+   ],
+   "type": "float",
+   "category": "Quality",
+   "cli": "orca-slice --set wall_sequence_small_perimeter_threshold=V; --set-object / job objects[].settings; job parts[].settings / --modifier; --set-range / job height_ranges[].settings"
+  },
+  "wall_sequence_small_perimeters": {
+   "preset": "process",
+   "scopes": [
+    "global",
+    "object",
+    "part",
+    "layer_range"
+   ],
+   "type": "enum",
+   "category": "Quality",
+   "cli": "orca-slice --set wall_sequence_small_perimeters=V; --set-object / job objects[].settings; job parts[].settings / --modifier; --set-range / job height_ranges[].settings"
+  },
   "wall_transition_angle": {
    "preset": "process",
    "scopes": [

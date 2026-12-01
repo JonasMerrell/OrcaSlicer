@@ -819,10 +819,13 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     bool have_perimeters = config->opt_int("wall_loops") > 0;
     const wxString wall_loops_reason = _L("Set wall loops above zero to use this setting.");
     for (auto el : { "extra_perimeters_on_overhangs", "ensure_vertical_shell_thickness", "detect_thin_wall", "detect_overhang_wall",
-        "seam_position", "staggered_inner_seams", "wall_sequence", "outer_wall_line_width" })
+        "seam_position", "staggered_inner_seams", "wall_sequence", "wall_sequence_holes", "wall_sequence_contour",
+        "wall_sequence_small_perimeters", "wall_sequence_small_perimeter_threshold", "outer_wall_line_width" })
         toggle_field(el, have_perimeters, -1, wall_loops_reason);
     for (auto el : { "inner_wall_speed", "outer_wall_speed", "small_perimeter_speed", "small_perimeter_threshold" })
         toggle_field(el, have_perimeters, variant_index, wall_loops_reason);
+    toggle_line("wall_sequence_small_perimeter_threshold",
+                config->opt_enum<WallSequenceOverride>("wall_sequence_small_perimeters") != WallSequenceOverride::Inherit);
 
     bool have_infill = config->option<ConfigOptionPercent>("sparse_infill_density")->value > 0;
     // sparse_infill_filament_id uses the same logic as in Print::extruders()

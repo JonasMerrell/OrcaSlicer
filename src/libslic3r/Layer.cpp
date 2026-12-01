@@ -169,6 +169,10 @@ bool Layer::is_perimeter_compatible(const Print& print, const PrintRegion& a, co
 		&& config.inner_wall_filament_id       == other_config.inner_wall_filament_id
 		&& config.wall_loops                  == other_config.wall_loops
 		&& config.wall_sequence               == other_config.wall_sequence
+		&& config.wall_sequence_holes         == other_config.wall_sequence_holes
+		&& config.wall_sequence_contour       == other_config.wall_sequence_contour
+		&& config.wall_sequence_small_perimeters == other_config.wall_sequence_small_perimeters
+		&& config.wall_sequence_small_perimeter_threshold == other_config.wall_sequence_small_perimeter_threshold
 		&& config.is_infill_first             == other_config.is_infill_first
 		&& config.inner_wall_speed.get_at(print.get_extruder_id(config.outer_wall_filament_id)) == other_config.inner_wall_speed.get_at(print.get_extruder_id(config.outer_wall_filament_id))
 		&& config.outer_wall_speed.get_at(print.get_extruder_id(config.outer_wall_filament_id)) == other_config.outer_wall_speed.get_at(print.get_extruder_id(config.outer_wall_filament_id))

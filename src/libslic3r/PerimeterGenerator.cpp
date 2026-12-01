@@ -84,6 +84,129 @@ public:
 
 using PerimeterGeneratorLoops = std::vector<PerimeterGeneratorLoop>;
 
+// Orca: per-feature walls printing order. wall_sequence_holes / wall_sequence_contour / wall_sequence_small_perimeters
+// override wall_sequence for the walls of holes, of the outer contour and of small holes and islands.
+class WallSequenceResolver
+{
+public:
+    explicit WallSequenceResolver(const PrintRegionConfig &config) :
+        global(config.wall_sequence.value),
+        contour(resolve(config.wall_sequence_contour.value, global)),
+        holes(resolve(config.wall_sequence_holes.value, global)),
+        small_enabled(config.wall_sequence_small_perimeters.value != WallSequenceOverride::Inherit &&
+                      config.wall_sequence_small_perimeter_threshold.value > 0.),
+        small(small_enabled ? resolve(config.wall_sequence_small_perimeters.value, global) : global),
+        small_threshold(scaled<coord_t>(config.wall_sequence_small_perimeter_threshold.value))
+    {}
+
+    // Every feature uses wall_sequence: the perimeters are ordered exactly as without the overrides.
+    bool uniform() const { return contour == global && holes == global && (! small_enabled || small == global); }
+    // Order of a hole's (or the outer contour's) walls, `size` being the feature's width, see feature_size().
+    WallSequence get(bool is_hole, coord_t size) const
+    {
+        if (small_enabled && size <= small_threshold)
+            return small;
+        return is_hole ? holes : contour;
+    }
+    WallSequence contour_or_small(coord_t size) const { return this->get(false, size); }
+    bool holes_may_use(WallSequence seq) const { return holes == seq || (small_enabled && small == seq); }
+    // The first layer rules of wall_sequence: an outer brim puts the outer walls first, and Inner/Outer/Inner starts
+    // on the second layer.
+    static WallSequence on_layer(WallSequence seq, const PerimeterGenerator &pg)
+    {
+        if (pg.outer_walls_first_for_brim())
+            return WallSequence::OuterInner;
+        if (pg.layer_id == 0 && seq == WallSequence::InnerOuterInner)
+            return WallSequence::InnerOuter;
+        return seq;
+    }
+
+    const WallSequence global;
+    const WallSequence contour;
+    const WallSequence holes;
+    const bool         small_enabled;
+    const WallSequence small;
+    const coord_t      small_threshold;
+
+private:
+    static WallSequence resolve(WallSequenceOverride o, WallSequence fallback)
+    {
+        switch (o) {
+        case WallSequenceOverride::InnerOuter:      return WallSequence::InnerOuter;
+        case WallSequenceOverride::OuterInner:      return WallSequence::OuterInner;
+        case WallSequenceOverride::InnerOuterInner: return WallSequence::InnerOuterInner;
+        default:                                    return fallback;
+        }
+    }
+};
+
+// Width of a hole or island for the small perimeters walls order: the larger side of its bounding box.
+static coord_t feature_size(const Polygon &polygon)
+{
+    const Point size = get_extents(polygon).size();
+    return std::max(size.x(), size.y());
+}
+
+// Size of the largest hole of `surface` that `wall` (a wall around one or more holes) goes around, or of `wall`
+// itself if it goes around none.
+static coord_t enclosed_holes_size(const ExPolygon &surface, const Polygon &wall)
+{
+    const BoundingBox bbox = get_extents(wall);
+    coord_t           size = 0;
+    for (const Polygon &hole : surface.holes)
+        if (! hole.empty() && bbox.contains(hole.first_point()) && wall.contains(hole.first_point()))
+            size = std::max(size, feature_size(hole));
+    return size > 0 ? size : feature_size(wall);
+}
+
+// Orca: the hole a classic wall loop belongs to. traverse_loops() fills it with the topmost hole loop of each hole
+// (the innermost wall around it, hanging off a contour loop) and the group of every hole loop below it.
+struct WallGroups
+{
+    std::unordered_map<const ExtrusionEntity *, size_t> group_of;
+    std::vector<const PerimeterGeneratorLoop *>          roots;
+};
+
+// Orca: Arachne order constraints with each pair of neighbouring walls ordered by the walls order of the outer one.
+// Falls back to one order for all if the mixed constraints form a cycle.
+static Arachne::WallToolPaths::ExtrusionLineSet arachne_mixed_constraints(
+    const std::vector<Arachne::ExtrusionLine *>                                &lines,
+    const std::unordered_map<const Arachne::ExtrusionLine *, WallSequence>    &line_sequence,
+    bool                                                                        fallback_outer_first)
+{
+    Arachne::WallToolPaths::ExtrusionLineSet out;
+    for (const auto &[outer, inner] : Arachne::WallToolPaths::getRegionOrder(lines, true)) {
+        if (line_sequence.at(outer) == WallSequence::InnerOuter)
+            out.emplace(inner, outer);
+        else
+            out.emplace(outer, inner);
+    }
+    // Kahn's algorithm: every line must be reachable without a cycle.
+    std::unordered_map<const Arachne::ExtrusionLine *, size_t> idx;
+    for (size_t i = 0; i < lines.size(); ++ i)
+        idx.emplace(lines[i], i);
+    std::vector<size_t>              blocked(lines.size(), 0);
+    std::vector<std::vector<size_t>> blocking(lines.size());
+    for (const auto &[before, after] : out) {
+        ++ blocked[idx.at(after)];
+        blocking[idx.at(before)].push_back(idx.at(after));
+    }
+    std::vector<size_t> ready;
+    for (size_t i = 0; i < lines.size(); ++ i)
+        if (blocked[i] == 0)
+            ready.push_back(i);
+    size_t done = 0;
+    while (! ready.empty()) {
+        const size_t i = ready.back();
+        ready.pop_back();
+        ++ done;
+        for (size_t j : blocking[i])
+            if (-- blocked[j] == 0)
+                ready.push_back(j);
+    }
+    return done == lines.size() ? out : Arachne::WallToolPaths::getRegionOrder(lines, fallback_outer_first);
+}
+
 template<class _T>
 static bool detect_steep_overhang(const PrintRegionConfig *config,
                                   bool                     is_contour,
@@ -127,8 +250,10 @@ static bool detect_steep_overhang(const PrintRegionConfig *config,
     return false;
 }
 
+// Orca: with `groups`, the loops of each hole are tagged with the hole's group, `group` being the group of `loops`
+// (none for contour loops).
 static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perimeter_generator, const PerimeterGeneratorLoops &loops, ThickPolylines &thin_walls,
-    bool &steep_overhang_contour, bool &steep_overhang_hole)
+    bool &steep_overhang_contour, bool &steep_overhang_hole, WallGroups *groups = nullptr, int group = -1)
 {
     // loops is an arrayref of ::Loop objects
     // turn each one into an ExtrusionLoop object
@@ -295,7 +420,13 @@ static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perime
         } else {
             const PerimeterGeneratorLoop &loop = loops[idx.first];
             assert(thin_walls.empty());
-            ExtrusionEntityCollection children = traverse_loops(perimeter_generator, loop.children, thin_walls, steep_overhang_contour, steep_overhang_hole);
+            int loop_group = group;
+            if (groups != nullptr && ! loop.is_contour && loop_group < 0) {
+                loop_group = int(groups->roots.size());
+                groups->roots.push_back(&loop);
+            }
+            ExtrusionEntityCollection children = traverse_loops(perimeter_generator, loop.children, thin_walls, steep_overhang_contour, steep_overhang_hole,
+                                                                groups, loop_group);
             out.entities.reserve(out.entities.size() + children.entities.size() + 1);
             ExtrusionLoop *eloop = static_cast<ExtrusionLoop*>(coll.entities[idx.first]);
             coll.entities[idx.first] = nullptr;
@@ -307,6 +438,8 @@ static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perime
                 eloop->make_clockwise();
 
             eloop->inset_idx = loop.depth;
+            if (groups != nullptr && loop_group >= 0)
+                groups->group_of.emplace(eloop, size_t(loop_group));
             if (loop.is_contour) {
                 out.append(std::move(children.entities));
                 out.entities.emplace_back(eloop);
@@ -1856,6 +1989,8 @@ static void defer_unsupported_loops(const PerimeterGenerator &perimeter_generato
 
 void PerimeterGenerator::process_classic()
 {
+    const WallSequenceResolver seq_resolver(*this->config);
+
     group_region_by_fuzzify(*this);
 
     // other perimeters
@@ -2111,7 +2246,7 @@ void PerimeterGenerator::process_classic()
                             ClipperUtils::clip_clipper_polygons_with_subject_bbox(reach, get_extents(hole).inflated(SCALED_EPSILON))).empty();
                     };
                     // Only Inner/Outer/Inner orders narrow wall holes apart.
-                    const bool     narrow_holes_ordered = this->config->wall_sequence == WallSequence::InnerOuterInner;
+                    const bool     narrow_holes_ordered = seq_resolver.holes_may_use(WallSequence::InnerOuterInner);
                     const Polygons gap_fill_reach       = reach(0.5 * (ext_perimeter_spacing2 + gap_fill_min_width));
                     const Polygons inner_wall_reach     = narrow_holes_ordered ? reach(ext_perimeter_spacing2 + min_spacing / 2.) : Polygons();
                     for (PerimeterGeneratorLoop &hole : holes[0]) {
@@ -2246,7 +2381,9 @@ void PerimeterGenerator::process_classic()
                 steep_overhang_contour = true;
                 steep_overhang_hole    = true;
             }
-            ExtrusionEntityCollection entities = traverse_loops(*this, contours.front(), thin_walls, steep_overhang_contour, steep_overhang_hole);
+            WallGroups wall_groups;
+            ExtrusionEntityCollection entities = traverse_loops(*this, contours.front(), thin_walls, steep_overhang_contour, steep_overhang_hole,
+                                                                 seq_resolver.uniform() ? nullptr : &wall_groups);
             // All walls are counter-clockwise initially, so we don't need to reorient it if that's what we want
             if (config->overhang_reverse) {
                 reorient_perimeters(entities, steep_overhang_contour, steep_overhang_hole,
@@ -2262,11 +2399,8 @@ void PerimeterGenerator::process_classic()
             const PerimeterGeneratorLoops &island_loops = contours.front();
             const bool narrow_wall_hole_island = island_loops.size() == 1 && island_loops.front().children.size() == 1 &&
                                                  island_loops.front().children.front().is_narrow_wall_hole;
-            if (is_outer_wall_first || this->outer_walls_first_for_brim())
-                entities.reverse();
-            // Orca: sandwich mode. Apply after 1st layer.
-            else if ((this->config->wall_sequence == WallSequence::InnerOuterInner) && layer_id > 0 && !narrow_wall_hole_island){
-                entities.reverse(); // reverse all entities - order them from external to internal
+            // Orca: Inner/Outer/Inner (sandwich) reordering of walls ordered outer wall first.
+            auto sandwich_reorder = [](ExtrusionEntityCollection &entities) {
                 if(entities.entities.size()>2){ // 3 walls minimum needed to do inner outer inner ordering
                     int position = 0; // index to run the re-ordering for multiple external perimeters in a single island.
                     int arr_i, arr_j = 0;    // indexes to run through the walls in the for loops
@@ -2360,6 +2494,57 @@ void PerimeterGenerator::process_classic()
                         // go to the next perimeter from the current position to continue scanning for external walls in the same island
                         position = arr_i + 1;
                     }
+                }
+            };
+            if (seq_resolver.uniform()) {
+                if (is_outer_wall_first || this->outer_walls_first_for_brim())
+                    entities.reverse();
+                // Orca: sandwich mode. Apply after 1st layer.
+                else if ((this->config->wall_sequence == WallSequence::InnerOuterInner) && layer_id > 0 && !narrow_wall_hole_island){
+                    entities.reverse(); // reverse all entities - order them from external to internal
+                    sandwich_reorder(entities);
+                }
+            } else {
+                // Orca: per-feature walls order. traverse_loops() put every feature inner wall first; order the walls of
+                // each hole (with the walls nested around it) and of the outer contour (with the thin walls) on their own.
+                auto feature_sequence = [&](bool is_hole, coord_t size) {
+                    WallSequence seq = seq_resolver.on_layer(seq_resolver.get(is_hole, size), *this);
+                    // A contour with only a narrow wall hole beside it has nothing to sandwich, see above.
+                    return seq == WallSequence::InnerOuterInner && narrow_wall_hole_island ? WallSequence::InnerOuter : seq;
+                };
+                auto order_feature = [&sandwich_reorder](ExtrusionEntitiesPtr &walls, WallSequence seq) {
+                    if (seq == WallSequence::InnerOuter)
+                        return;
+                    ExtrusionEntityCollection coll;
+                    coll.entities = std::move(walls);
+                    coll.reverse();
+                    if (seq == WallSequence::InnerOuterInner)
+                        sandwich_reorder(coll);
+                    walls = std::move(coll.entities);
+                    coll.entities.clear();
+                };
+                ExtrusionEntitiesPtr              contour_walls;
+                std::vector<ExtrusionEntitiesPtr> hole_walls(wall_groups.roots.size());
+                for (ExtrusionEntity *e : entities.entities) {
+                    auto it = wall_groups.group_of.find(e);
+                    (it == wall_groups.group_of.end() ? contour_walls : hole_walls[it->second]).push_back(e);
+                }
+                entities.entities.clear();
+                const WallSequence contour_seq = feature_sequence(false, feature_size(surface.expolygon.contour));
+                order_feature(contour_walls, contour_seq);
+                for (size_t g = 0; g < hole_walls.size(); ++ g)
+                    order_feature(hole_walls[g], feature_sequence(true, seq_resolver.small_enabled ?
+                        enclosed_holes_size(surface.expolygon, wall_groups.roots[g]->polygon) : 0));
+                // Holes go where they went with one order for everything: before the contour when it is printed inner
+                // wall first, after it in reverse otherwise.
+                if (contour_seq == WallSequence::InnerOuter) {
+                    for (ExtrusionEntitiesPtr &walls : hole_walls)
+                        append(entities.entities, std::move(walls));
+                    append(entities.entities, std::move(contour_walls));
+                } else {
+                    append(entities.entities, std::move(contour_walls));
+                    for (auto it = hole_walls.rbegin(); it != hole_walls.rend(); ++ it)
+                        append(entities.entities, std::move(*it));
                 }
             }
             
@@ -3045,6 +3230,8 @@ void bringContoursToFront(std::vector<PerimeterGeneratorArachneExtrusion>& order
 // "A framework for adaptive width control of dense contour-parallel toolpaths in fused deposition modeling"
 void PerimeterGenerator::process_arachne()
 {
+    const WallSequenceResolver seq_resolver(*this->config);
+
     group_region_by_fuzzify(*this);
 
     // other perimeters
@@ -3311,6 +3498,9 @@ void PerimeterGenerator::process_arachne()
             	is_outer_wall_first =
                 	this->config->wall_sequence == WallSequence::OuterInner || this->outer_walls_first_for_brim();
             }
+            if (! seq_resolver.uniform())
+                // Orca: the outer contour decides where the walls start.
+                is_outer_wall_first = seq_resolver.on_layer(seq_resolver.contour_or_small(feature_size(surface.expolygon.contour)), *this) != WallSequence::InnerOuter;
             if (is_outer_wall_first) {
                 start_perimeter = 0;
                 end_perimeter = int(perimeters.size());
@@ -3325,6 +3515,25 @@ void PerimeterGenerator::process_arachne()
                     all_extrusions.emplace_back(&wall);
             }
 
+            // Orca: per-feature walls order. Each line gets the order of its feature (a hole or the outer contour,
+            // small or not), with the first layer rules of wall_sequence applied to it.
+            std::unordered_map<const Arachne::ExtrusionLine*, WallSequence> line_sequence;
+            if (! seq_resolver.uniform()) {
+                const coord_t contour_size = feature_size(surface.expolygon.contour);
+                for (const Arachne::ExtrusionLine *line : all_extrusions) {
+                    const bool is_hole = line->is_closed && ! line->is_contour();
+                    coord_t    size    = contour_size;
+                    if (is_hole && seq_resolver.small_enabled) {
+                        Polygon poly;
+                        poly.points.reserve(line->junctions.size());
+                        for (const Arachne::ExtrusionJunction &j : line->junctions)
+                            poly.points.emplace_back(j.p);
+                        size = enclosed_holes_size(surface.expolygon, poly);
+                    }
+                    line_sequence.emplace(line, seq_resolver.on_layer(seq_resolver.get(is_hole, size), *this));
+                }
+            }
+
             // Find topological order with constraints from extrusions_constrains.
             std::vector<size_t>              blocked(all_extrusions.size(), 0); // Value indicating how many extrusions it is blocking (preceding extrusions) an extrusion.
             std::vector<std::vector<size_t>> blocking(all_extrusions.size());   // Each extrusion contains a vector of extrusions that are blocked by this extrusion.
@@ -3332,7 +3541,8 @@ void PerimeterGenerator::process_arachne()
             for (size_t idx = 0; idx < all_extrusions.size(); idx++)
                 map_extrusion_to_idx.emplace(all_extrusions[idx], idx);
 
-            auto extrusions_constrains = Arachne::WallToolPaths::getRegionOrder(all_extrusions, is_outer_wall_first);
+            auto extrusions_constrains = seq_resolver.uniform() ? Arachne::WallToolPaths::getRegionOrder(all_extrusions, is_outer_wall_first) :
+                                                                  arachne_mixed_constraints(all_extrusions, line_sequence, is_outer_wall_first);
             for (auto [before, after] : extrusions_constrains) {
                 auto after_it = map_extrusion_to_idx.find(after);
                 ++blocked[after_it->second];
@@ -3397,7 +3607,8 @@ void PerimeterGenerator::process_arachne()
             }
 
            // printf("New Layer: Layer ID %d\n",layer_id); //debug - new layer
-            if (this->config->wall_sequence == WallSequence::InnerOuterInner && layer_id > 0) { // only enable inner outer inner algorithm after first layer
+            // Orca: Inner/Outer/Inner (sandwich) reordering of extrusions ordered outer wall first.
+            auto sandwich_reorder = [&](std::vector<PerimeterGeneratorArachneExtrusion> &ordered_extrusions) {
                 if (ordered_extrusions.size() > 2) { // 3 walls minimum needed to do inner outer inner ordering
                     int position = 0; // index to run the re-ordering for multiple external perimeters in a single island.
                     int arr_i, arr_j = 0;    // indexes to run through the walls in the for loops
@@ -3491,6 +3702,25 @@ void PerimeterGenerator::process_arachne()
                         // go to the next perimeter from the current position to continue scanning for external walls in the same island
                         position = arr_i + 1;
                     }
+                }
+            };
+            if (seq_resolver.uniform()) {
+                if (this->config->wall_sequence == WallSequence::InnerOuterInner && layer_id > 0) // only enable inner outer inner algorithm after first layer
+                    sandwich_reorder(ordered_extrusions);
+            } else if (layer_id > 0) {
+                // Orca: sandwich each feature whose walls order is Inner/Outer/Inner on its own; they were ordered outer wall first above.
+                std::vector<size_t> sandwich_idx;
+                for (size_t i = 0; i < ordered_extrusions.size(); ++ i)
+                    if (line_sequence.at(ordered_extrusions[i].extrusion) == WallSequence::InnerOuterInner)
+                        sandwich_idx.push_back(i);
+                if (! sandwich_idx.empty()) {
+                    std::vector<PerimeterGeneratorArachneExtrusion> sub;
+                    sub.reserve(sandwich_idx.size());
+                    for (size_t i : sandwich_idx)
+                        sub.push_back(ordered_extrusions[i]);
+                    sandwich_reorder(sub);
+                    for (size_t k = 0; k < sandwich_idx.size(); ++ k)
+                        ordered_extrusions[sandwich_idx[k]] = sub[k];
                 }
             }
         

@@ -1171,6 +1171,102 @@ TEST_CASE("Each side of a tube wall prints its walls in the wall sequence order"
     }
 }
 
+// wall_sequence_holes and wall_sequence_contour order the walls of the hole and of the outer contour each on their
+// own, whatever wall_sequence says.
+TEST_CASE("Holes and the outer contour print their walls in their own order", "[Perimeters][WallSequencePerFeature]")
+{
+    struct TubeWall {
+        double wall;
+        int    wall_loops;
+    };
+    const TubeWall    tube           = GENERATE(values<TubeWall>({ { 3.0, 3 }, { 4.0, 4 } }));
+    const char       *wall_generator = GENERATE("classic", "arachne");
+    const std::string global         = GENERATE("inner wall/outer wall", "outer wall/inner wall");
+    const std::string contour        = GENERATE("inner wall/outer wall", "outer wall/inner wall", "inner-outer-inner wall");
+    const std::string holes          = GENERATE("inner wall/outer wall", "outer wall/inner wall", "inner-outer-inner wall");
+    CAPTURE(tube.wall, wall_generator, global, contour, holes);
+
+    DynamicPrintConfig config = tube_config(wall_generator, tube.wall_loops);
+    config.set_deserialize_strict({
+        { "wall_sequence",         global },
+        { "wall_sequence_contour", contour },
+        { "wall_sequence_holes",   holes },
+    });
+    Print print;
+    Model model;
+    round_tube(print, model, config, tube.wall);
+    const std::vector<std::vector<TubeLoop>> layers = tube_loops(print, tube.wall);
+    REQUIRE(layers.size() == 10);
+
+    for (size_t i = 0; i < layers.size(); ++ i) {
+        for (const TubeSide side : { TubeSide::Contour, TubeSide::Hole }) {
+            const bool contour_side = side == TubeSide::Contour;
+            CAPTURE(i, contour_side);
+            const std::vector<int> insets = side_insets(layers[i], side);
+            REQUIRE(int(insets.size()) == tube.wall_loops);
+            CHECK(insets == wall_sequence_insets(contour_side ? contour : holes, i == 0, tube.wall_loops - 1));
+        }
+    }
+}
+
+// "inherit" falls back to wall_sequence, and wall_sequence_small_perimeters takes over for a hole no wider than its
+// threshold. The tube is 23mm across with a 17mm hole.
+TEST_CASE("Small perimeters print their walls in their own order", "[Perimeters][WallSequencePerFeature]")
+{
+    const char  *wall_generator = GENERATE("classic", "arachne");
+    const double threshold      = GENERATE(10., 20., 30.);
+    CAPTURE(wall_generator, threshold);
+
+    DynamicPrintConfig config = tube_config(wall_generator, 3);
+    config.set_deserialize_strict({
+        { "wall_sequence",                           "inner wall/outer wall" },
+        { "wall_sequence_holes",                     "inherit" },
+        { "wall_sequence_contour",                   "inherit" },
+        { "wall_sequence_small_perimeters",          "outer wall/inner wall" },
+        { "wall_sequence_small_perimeter_threshold", threshold },
+    });
+    Print print;
+    Model model;
+    round_tube(print, model, config, 3.);
+    const std::vector<std::vector<TubeLoop>> layers = tube_loops(print, 3.);
+    REQUIRE(layers.size() == 10);
+
+    const std::string contour = threshold >= 23. ? "outer wall/inner wall" : "inner wall/outer wall";
+    const std::string holes   = threshold >= 17. ? "outer wall/inner wall" : "inner wall/outer wall";
+    for (size_t i = 0; i < layers.size(); ++ i) {
+        CAPTURE(i);
+        CHECK(side_insets(layers[i], TubeSide::Contour) == wall_sequence_insets(contour, i == 0, 2));
+        CHECK(side_insets(layers[i], TubeSide::Hole) == wall_sequence_insets(holes, i == 0, 2));
+    }
+}
+
+// Overrides equal to wall_sequence change nothing: the walls come out in the same order as without them.
+TEST_CASE("Wall sequence overrides equal to wall_sequence keep the wall order", "[Perimeters][WallSequencePerFeature]")
+{
+    const char       *wall_generator = GENERATE("classic", "arachne");
+    const std::string global         = GENERATE("inner wall/outer wall", "outer wall/inner wall", "inner-outer-inner wall");
+    CAPTURE(wall_generator, global);
+
+    auto order = [&](bool overrides) {
+        DynamicPrintConfig config = tube_config(wall_generator, 3);
+        config.set_deserialize_strict("wall_sequence", global);
+        if (overrides)
+            config.set_deserialize_strict({
+                { "wall_sequence_holes",            global },
+                { "wall_sequence_contour",          global },
+                { "wall_sequence_small_perimeters", global },
+            });
+        Print print;
+        Model model;
+        round_tube(print, model, config, 3.);
+        std::vector<std::string> out;
+        for (const std::vector<TubeLoop> &layer : tube_loops(print, 3.))
+            out.push_back(wall_order(layer));
+        return out;
+    };
+    CHECK(order(true) == order(false));
+}
+
 // The outer wall of a thin wall hole touches the contour's with nothing between them. The hole is printed first, so
 // the contour leans on it, unless the wall sequence puts the outer walls first.
 TEST_CASE("A thin wall hole is printed before the contour unless the outer walls go first", "[Perimeters]")
