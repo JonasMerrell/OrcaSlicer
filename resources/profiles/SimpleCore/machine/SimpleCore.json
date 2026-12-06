@@ -1,0 +1,12 @@
+{
+    "type": "machine_model",
+    "name": "SimpleCore",
+    "model_id": "SimpleCore",
+    "nozzle_diameter": "0.5",
+    "machine_tech": "FFF",
+    "family": "SimpleCore",
+    "bed_model": "",
+    "bed_texture": "",
+    "hotend_model": "",
+    "default_materials": "Generic ABS @System;Generic ASA @System;Generic PC @System;Generic PA @System;Generic TPU @System;Generic PLA @System;Generic PETG @System;Fiberon PET-CF @System"
+}
