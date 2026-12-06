@@ -62,6 +62,7 @@ public:
     std::string              filament_setting_id; // setting_id
     std::string              m_fila_type;
     std::string              sub_brands;
+    std::string              preset_name;         // Fork: exact filament preset the printer names for this tray (pull-mode agents)
     std::string              color;
     std::vector<std::string> cols;
     std::string              weight;
@@ -90,7 +91,8 @@ public:
     // operators
     bool operator==(DevAmsTray const& o) const
     {
-        return id == o.id && m_fila_type == o.m_fila_type && filament_setting_id == o.filament_setting_id && color == o.color;
+        return id == o.id && m_fila_type == o.m_fila_type && filament_setting_id == o.filament_setting_id && color == o.color &&
+               preset_name == o.preset_name;
     }
     bool operator!=(DevAmsTray const& o) const { return !operator==(o); }
 

@@ -10,6 +10,7 @@
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/lexical_cast.hpp>
 #include <boost/algorithm/string/join.hpp>
+#include <boost/algorithm/string/trim.hpp>
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/algorithm/string/trim.hpp>
@@ -4541,6 +4542,29 @@ static void warn_ambiguous_filament_id_match(const PresetCollection &filaments, 
                                    << "\", also matches " << others;
 }
 
+// Fork: a tray that names its exact preset (a Moonraker lane's Spoolman spool carries the Orca
+// preset its filament is linked to) syncs to that preset when it is installed and compatible with
+// the selected printer. User presets inherit the filament_id of their system parent, so matching
+// by id alone could never pick them. Trailing blanks are ignored, as Orca allows them in names.
+static PresetCollection::ConstIterator find_ams_named_preset(const PresetCollection &filaments, const DynamicPrintConfig &ams)
+{
+    auto *opt = ams.option<ConfigOptionStrings>("filament_preset_name");
+    if (!opt || opt->values.empty() || opt->values.front().empty())
+        return filaments.end();
+    const std::string &wanted = opt->values.front();
+    auto usable = [](const Preset &f) { return f.is_compatible && f.is_visible && !f.is_default; };
+    auto iter   = std::find_if(filaments.begin(), filaments.end(), [&](const Preset &f) { return usable(f) && f.name == wanted; });
+    if (iter == filaments.end()) {
+        const std::string trimmed = boost::algorithm::trim_copy(wanted);
+        iter = std::find_if(filaments.begin(), filaments.end(),
+                            [&](const Preset &f) { return usable(f) && boost::algorithm::trim_copy(f.name) == trimmed; });
+    }
+    if (iter == filaments.end())
+        BOOST_LOG_TRIVIAL(warning) << "AMS sync: preset \"" << wanted
+                                   << "\" named by the printer is not installed or not compatible with the selected printer";
+    return iter;
+}
+
 void PresetBundle::get_ams_cobox_infos(AMSComboInfo& combox_info)
 {
     combox_info.clear();
@@ -4561,9 +4585,12 @@ void PresetBundle::get_ams_cobox_infos(AMSComboInfo& combox_info)
             combox_info.ams_names.push_back(ams_name);
             continue;
         }
-        auto iter = std::find_if(filaments.begin(), filaments.end(),
-                                 [this, &filament_id](auto &f) { return f.is_compatible && filaments.get_preset_base(f) == &f && f.filament_id == filament_id; });
-        warn_ambiguous_filament_id_match(filaments, iter, filament_id);
+        auto iter = find_ams_named_preset(filaments, ams);
+        if (iter == filaments.end()) {
+            iter = std::find_if(filaments.begin(), filaments.end(),
+                                [this, &filament_id](auto &f) { return f.is_compatible && filaments.get_preset_base(f) == &f && f.filament_id == filament_id; });
+            warn_ambiguous_filament_id_match(filaments, iter, filament_id);
+        }
         if (iter == filaments.end()) {
             BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << boost::format(": filament_id %1% not found or system or compatible") % filament_id;
             auto filament_type = ams.opt_string("filament_type", 0u);
@@ -4663,10 +4690,13 @@ unsigned int PresetBundle::sync_ams_list(std::vector<std::pair<DynamicPrintConfi
         }
         bool has_type = false;
         auto filament_type = ams.opt_string("filament_type", 0u);
-        auto iter = std::find_if(filaments.begin(), filaments.end(), [this, &filament_id, &has_type, filament_type](auto &f) {
-            has_type |= f.config.opt_string("filament_type", 0u) == filament_type;
-            return f.is_compatible && filaments.get_preset_base(f) == &f && f.filament_id == filament_id; });
-        warn_ambiguous_filament_id_match(filaments, iter, filament_id);
+        auto iter = find_ams_named_preset(filaments, ams);
+        if (iter == filaments.end()) {
+            iter = std::find_if(filaments.begin(), filaments.end(), [this, &filament_id, &has_type, filament_type](auto &f) {
+                has_type |= f.config.opt_string("filament_type", 0u) == filament_type;
+                return f.is_compatible && filaments.get_preset_base(f) == &f && f.filament_id == filament_id; });
+            warn_ambiguous_filament_id_match(filaments, iter, filament_id);
+        }
         if (iter == filaments.end()) {
             BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": filament_id %1% not found or system or compatible") % filament_id;
             if (!filament_type.empty()) {

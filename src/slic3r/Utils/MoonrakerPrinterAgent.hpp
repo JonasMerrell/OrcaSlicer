@@ -116,6 +116,9 @@ protected:
         std::string tray_info_idx;       // Filament ID (optional)
         int         bed_temp = 0;        // Optional
         int         nozzle_temp = 0;     // Optional
+        std::string preset_name;         // Fork: exact filament preset to sync this slot to (optional)
+        std::string spool_name;          // Fork: name shown for the slot, e.g. the Spoolman filament (optional)
+        int         spool_id = 0;        // Fork: Spoolman spool in the slot, 0 for none
     };
 
     // Build ams JSON and call parser
@@ -212,6 +215,8 @@ private:
     // System-specific filament fetch methods
     bool fetch_hh_filament_info(std::vector<AmsTrayData>& trays, int& max_lane_index);
     bool fetch_moonraker_filament_data(std::vector<AmsTrayData>& trays, int& max_lane_index);
+    // Fork: refresh trays that name a Spoolman spool from Spoolman itself (through Moonraker's proxy)
+    void apply_spoolman_spools(std::vector<AmsTrayData>& trays);
     bool fetch_creality_cfs_data(std::vector<AmsTrayData>& trays, int& max_lane_index);
 
     static std::string normalize_color_value(const std::string& color);

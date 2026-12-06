@@ -659,6 +659,10 @@ void MoonrakerPrinterAgent::build_ams_payload(int ams_count, int max_lane_index,
 
                 tray_json["tray_info_idx"] = tray->tray_info_idx;
                 tray_json["tray_type"] = tray->tray_type;
+                if (!tray->preset_name.empty())
+                    tray_json["tray_preset_name"] = tray->preset_name;
+                if (!tray->spool_name.empty())
+                    tray_json["tray_sub_brands"] = tray->spool_name;
                 tray_json["tray_color"] = normalize_color_value(tray->tray_color);
                 // "ctype" uses the filament_colour_type values (0 = gradient, 1 = solid or segments).
                 const bool     multi = tray->tray_colors.size() > 1;
@@ -1056,16 +1060,16 @@ bool MoonrakerPrinterAgent::fetch_moonraker_filament_data(std::vector<AmsTrayDat
         tray.tray_type = safe_json_string(lane_obj, "material");
         tray.bed_temp = safe_json_int(lane_obj, "bed_temp");
         tray.nozzle_temp = safe_json_int(lane_obj, "nozzle_temp");
+        tray.spool_id = safe_json_int(lane_obj, "spool_id");
+        tray.spool_name = safe_json_string(lane_obj, "name");
+        // Fork: the Mainsail fork writes the Orca preset the lane's Spoolman filament is linked to.
+        tray.preset_name = safe_json_string(lane_obj, "orca_preset");
         tray.has_filament = !tray.tray_type.empty();
         // A lane's filament_id goes to AMS sync as the tray id, which matches it like a Bambu tray's
         // and falls back to the material type when no compatible preset carries it. Only a string
         // counts: Happy Hare writes Spoolman's numeric filament record id under the same key.
+        // The material-type fallbacks run below, once Spoolman has had its say on the type.
         tray.tray_info_idx = safe_json_string(lane_obj, "filament_id");
-        auto* bundle = GUI::wxGetApp().preset_bundle;
-        if (tray.tray_info_idx.empty() && bundle)
-            tray.tray_info_idx = bundle->filaments.filament_id_by_type(tray.tray_type);
-        if (tray.tray_info_idx.empty())
-            tray.tray_info_idx = map_filament_type_to_generic_id(tray.tray_type);
 
         max_lane_index = std::max(max_lane_index, lane_index);
         trays.push_back(tray);
@@ -1076,7 +1080,129 @@ bool MoonrakerPrinterAgent::fetch_moonraker_filament_data(std::vector<AmsTrayDat
         return false;
     }
 
+    apply_spoolman_spools(trays);
+
+    // No filament_id: match on the material type (Spoolman's when it named the spool).
+    auto* bundle = GUI::wxGetApp().preset_bundle;
+    for (auto& tray : trays) {
+        tray.has_filament = !tray.tray_type.empty();
+        if (tray.tray_info_idx.empty() && bundle)
+            tray.tray_info_idx = bundle->filaments.filament_id_by_type(tray.tray_type);
+        if (tray.tray_info_idx.empty())
+            tray.tray_info_idx = map_filament_type_to_generic_id(tray.tray_type);
+    }
+
     return true;
+}
+
+// Fork: a lane's spool_id names the Spoolman spool loaded in it. Spoolman holds the current
+// filament of that spool (its material, colour, temperatures and the Orca preset it is linked
+// to in the filament's "orca_preset" extra field), so it wins over the copy lane_data keeps.
+// Moonraker's [spoolman] proxy is used so no Spoolman address is needed here. Without it, or
+// when Spoolman is down, the lane_data values stay.
+void MoonrakerPrinterAgent::apply_spoolman_spools(std::vector<AmsTrayData>& trays)
+{
+    if (std::none_of(trays.begin(), trays.end(), [](const AmsTrayData& t) { return t.spool_id > 0; }))
+        return;
+
+    const nlohmann::json request = {{"request_method", "GET"}, {"path", "/v1/spool"}, {"use_v2_response", true}};
+    std::string          response_body;
+    std::string          http_error;
+    auto                 http = Http::post(join_url(device_info.base_url, "/server/spoolman/proxy"));
+    if (!device_info.api_key.empty())
+        http.header("X-Api-Key", device_info.api_key);
+    http.header("Content-Type", "application/json")
+        .set_post_body(request.dump())
+        .timeout_connect(5)
+        .timeout_max(10)
+        .on_complete([&](std::string body, unsigned status) {
+            if (status == 200)
+                response_body = std::move(body);
+            else
+                http_error = "HTTP " + std::to_string(status);
+        })
+        .on_error([&](std::string, std::string err, unsigned status) {
+            http_error = err + (status > 0 ? " (HTTP " + std::to_string(status) + ")" : std::string());
+        })
+        .perform_sync();
+    if (response_body.empty()) {
+        BOOST_LOG_TRIVIAL(info) << "MoonrakerPrinterAgent::apply_spoolman_spools: Spoolman not reachable through Moonraker, using lane_data: "
+                                << http_error;
+        return;
+    }
+
+    auto json = nlohmann::json::parse(response_body, nullptr, false, true);
+    if (json.is_discarded() || !json.contains("result") || !json["result"].is_object())
+        return;
+    const auto& result = json["result"];
+    if (result.contains("error") && !result["error"].is_null()) {
+        BOOST_LOG_TRIVIAL(info) << "MoonrakerPrinterAgent::apply_spoolman_spools: Spoolman error, using lane_data: " << result["error"].dump();
+        return;
+    }
+    if (!result.contains("response") || !result["response"].is_array())
+        return;
+
+    std::map<int, const nlohmann::json*> spools;
+    for (const auto& spool : result["response"])
+        if (spool.is_object() && spool.contains("id") && spool["id"].is_number_integer())
+            spools[spool["id"].get<int>()] = &spool;
+
+    // Spoolman extra fields hold JSON values, so a text field arrives as a quoted JSON string.
+    auto extra_text = [](const nlohmann::json& extra, const char* key) -> std::string {
+        auto it = extra.find(key);
+        if (it == extra.end() || !it->is_string())
+            return {};
+        auto value = nlohmann::json::parse(it->get<std::string>(), nullptr, false);
+        if (!value.is_discarded() && value.is_string())
+            return value.get<std::string>();
+        return it->get<std::string>();
+    };
+
+    for (auto& tray : trays) {
+        if (tray.spool_id <= 0)
+            continue;
+        auto found = spools.find(tray.spool_id);
+        if (found == spools.end()) {
+            BOOST_LOG_TRIVIAL(warning) << "MoonrakerPrinterAgent::apply_spoolman_spools: lane " << tray.slot_index << " names spool "
+                                       << tray.spool_id << ", which Spoolman does not have";
+            continue;
+        }
+        const auto& spool = *found->second;
+        if (!spool.contains("filament") || !spool["filament"].is_object())
+            continue;
+        const auto& filament = spool["filament"];
+
+        if (std::string material = safe_json_string(filament, "material"); !material.empty())
+            tray.tray_type = material;
+        if (std::string name = safe_json_string(filament, "name"); !name.empty())
+            tray.spool_name = name;
+        if (int temp = safe_json_int(filament, "settings_extruder_temp"); temp > 0)
+            tray.nozzle_temp = temp;
+        if (int temp = safe_json_int(filament, "settings_bed_temp"); temp > 0)
+            tray.bed_temp = temp;
+
+        std::string multi = safe_json_string(filament, "multi_color_hexes");
+        if (!multi.empty()) {
+            std::vector<std::string> colors;
+            boost::split(colors, multi, boost::is_any_of(","), boost::token_compress_on);
+            colors.erase(std::remove_if(colors.begin(), colors.end(), [](const std::string& c) { return c.empty(); }), colors.end());
+            if (!colors.empty()) {
+                tray.tray_colors     = colors;
+                tray.tray_color      = colors.front();
+                tray.colors_gradient = safe_json_string(filament, "multi_color_direction") == "longitudinal";
+            }
+        } else if (std::string color = safe_json_string(filament, "color_hex"); !color.empty()) {
+            tray.tray_color = color;
+            tray.tray_colors.clear();
+        }
+
+        if (filament.contains("extra") && filament["extra"].is_object()) {
+            if (std::string preset = extra_text(filament["extra"], "orca_preset"); !preset.empty())
+                tray.preset_name = preset;
+        }
+        BOOST_LOG_TRIVIAL(info) << "MoonrakerPrinterAgent::apply_spoolman_spools: lane " << tray.slot_index << " spool " << tray.spool_id
+                                << " \"" << tray.spool_name << "\" preset \"" << tray.preset_name << "\"";
+    }
 }
 
 // Fetch filament info from Happy Hare MMU
