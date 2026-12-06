@@ -9225,3 +9225,53 @@ TEST_CASE("The cloud diff force-emits a disabled override only where the cloud w
     // An ironing override defaults to nil: an absent key stays nil, so it is not sent.
     CHECK(key_values.count("filament_ironing_flow") == 0);
 }
+
+// Fork: a Moonraker lane names the Orca preset its Spoolman spool is linked to. User presets carry
+// their system parent's filament_id, so the id match alone always picks the parent; the named
+// preset has to win, and a name that is not installed falls back to the id match.
+TEST_CASE("An AMS tray that names its preset syncs to that user preset", "[Preset][Bundle][AMS]")
+{
+    PresetBundle bundle;
+    Preset &generic      = add_inmemory_preset(bundle.filaments, "Generic ABS @System");
+    generic.is_system    = true;
+    generic.filament_id  = "GFB99";
+    Preset &user         = add_inmemory_preset(bundle.filaments, "SimpleCore ABS Sunlu", "Generic ABS @System");
+    user.filament_id     = "GFB99";
+    Preset &spaced       = add_inmemory_preset(bundle.filaments, "SimpleCore Fiberon PET-CF ", "Generic ABS @System");
+    spaced.filament_id   = "GFB99";
+
+    auto tray = [](const std::string &slot, const std::string &preset_name) {
+        DynamicPrintConfig t;
+        t.set_key_value("filament_id", new ConfigOptionStrings{"GFB99"});
+        t.set_key_value("filament_type", new ConfigOptionStrings{"ABS"});
+        t.set_key_value("filament_colour", new ConfigOptionStrings{"#000000"});
+        t.set_key_value("filament_colour_type", new ConfigOptionStrings{"1"});
+        t.set_key_value("filament_multi_colour", new ConfigOptionStrings{"#000000"});
+        t.set_key_value("ams_id", new ConfigOptionStrings{"0"});
+        t.set_key_value("slot_id", new ConfigOptionStrings{slot});
+        t.set_key_value("tray_name", new ConfigOptionStrings{"A" + slot});
+        if (!preset_name.empty())
+            t.set_key_value("filament_preset_name", new ConfigOptionStrings{preset_name});
+        return t;
+    };
+    bundle.filament_ams_list.emplace(0x10000 + 0, tray("0", "SimpleCore ABS Sunlu"));
+    bundle.filament_ams_list.emplace(0x10000 + 1, tray("1", "SimpleCore Fiberon PET-CF"));  // trailing blank dropped
+    bundle.filament_ams_list.emplace(0x10000 + 2, tray("2", "Not Installed"));
+    bundle.filament_ams_list.emplace(0x10000 + 3, tray("3", ""));
+
+    std::vector<std::pair<DynamicPrintConfig *, std::string>> unknowns;
+    std::map<int, AMSMapInfo>                                 maps;
+    MergeFilamentInfo                                         merge_info;
+    bundle.sync_ams_list(unknowns, false, maps, false, merge_info, false);
+    REQUIRE(bundle.filament_presets.size() == 4);
+    CHECK(bundle.filament_presets[0] == "SimpleCore ABS Sunlu");
+    CHECK(bundle.filament_presets[1] == "SimpleCore Fiberon PET-CF ");
+    CHECK(bundle.filament_presets[2] == "Generic ABS @System");
+    CHECK(bundle.filament_presets[3] == "Generic ABS @System");
+
+    AMSComboInfo combo;
+    bundle.get_ams_cobox_infos(combo);
+    REQUIRE(combo.ams_filament_presets.size() == 4);
+    CHECK(combo.ams_filament_presets[0] == "SimpleCore ABS Sunlu");
+    CHECK(combo.ams_filament_presets[2] == "Generic ABS @System");
+}

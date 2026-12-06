@@ -68,6 +68,7 @@ void DevAmsTray::reset()
     filament_setting_id = "";
     m_fila_type         = "";
     sub_brands          = "";
+    preset_name         = "";
     color               = "";
     weight              = "";
     diameter            = "";
@@ -708,6 +709,10 @@ void DevFilaSystemParser::ParseV1_0(const json& jj, MachineObject* obj, DevFilaS
                                 curr_tray->setting_id = "";
                                 curr_tray->m_fila_type = "";
                             }
+                            if (tray_it->contains("tray_preset_name") && (*tray_it)["tray_preset_name"].is_string())
+                                curr_tray->preset_name = (*tray_it)["tray_preset_name"].get<std::string>();
+                            else
+                                curr_tray->preset_name = "";
                             if (tray_it->contains("tray_sub_brands"))
                                 curr_tray->sub_brands = (*tray_it)["tray_sub_brands"].get<std::string>();
                             else
