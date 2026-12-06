@@ -1,0 +1,25 @@
+{
+    "name": "SimpleCore",
+    "version": "02.04.00.00",
+    "force_update": "0",
+    "description": "SimpleCore printer (JonasMerrell/simplecore)",
+    "machine_model_list": [
+        {
+            "name": "SimpleCore",
+            "sub_path": "machine/SimpleCore.json"
+        }
+    ],
+    "process_list": [
+        {
+            "name": "0.20mm Standard @SimpleCore",
+            "sub_path": "process/0.20mm Standard @SimpleCore.json"
+        }
+    ],
+    "filament_list": [],
+    "machine_list": [
+        {
+            "name": "SimpleCore 0.5 nozzle",
+            "sub_path": "machine/SimpleCore 0.5 nozzle.json"
+        }
+    ]
+}
