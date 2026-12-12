@@ -20,6 +20,7 @@
 #include <ostream>
 #include <thread>
 #include <deque>
+#include <vector>
 #include <sstream>
 #include <exception>
 #include <boost/filesystem/fstream.hpp>
@@ -126,8 +127,6 @@ struct Http::priv
 	};
 
 	::CURL *curl;
-	::curl_httppost *form;
-	::curl_httppost *form_end;
 	::curl_mime* mime;
 	::curl_slist *headerlist;
 	// For debug printing
@@ -138,6 +137,8 @@ struct Http::priv
 	// Used for storing file streams added as multipart form parts
 	// Using a deque here because unlike vector it doesn't ivalidate pointers on insertion
 	std::deque<form_file> form_files;
+	// The multipart fields as curl -F arguments ("name=value" or "name=@file"), for print()
+	std::vector<std::string> form_fields;
 	std::string postfields;
 	std::string error_buffer;    // Used for CURLOPT_ERRORBUFFER
     std::string headers;
@@ -160,6 +161,7 @@ struct Http::priv
 	static int xfercb(void *userp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow);
 	static int xfercb_legacy(void *userp, double dltotal, double dlnow, double ultotal, double ulnow);
 	static size_t form_file_read_cb(char *buffer, size_t size, size_t nitems, void *userp);
+	static int form_file_seek_cb(void *userp, curl_off_t offset, int origin);
     static size_t headers_cb(char *buffer, size_t size, size_t nitems, void *userp);
 
 	void set_timeout_connect(long timeout);
@@ -168,6 +170,8 @@ struct Http::priv
 	/* mime */
 	void mime_form_add_text(const char* name, const char* value);
 	void mime_form_add_file(const char* name, const char* path);
+	// The multipart body, made on first use.
+	curl_mime* mime_form();
 	void set_post_body(const fs::path &path);
 	void set_post_body(const std::string &body);
 	void set_put_body(const fs::path &path);
@@ -189,8 +193,6 @@ static int log_trace(CURL* handle, curl_infotype type,
 
 Http::priv::priv(const std::string &url)
 	: curl(::curl_easy_init())
-	, form(nullptr)
-	, form_end(nullptr)
 	, mime(nullptr)
 	, headerlist(nullptr)
 	, url(url)
@@ -226,7 +228,6 @@ Http::priv::priv(const std::string &url)
 Http::priv::~priv()
 {
 	::curl_easy_cleanup(curl);
-	::curl_formfree(form);
 	::curl_mime_free(mime);
 	::curl_slist_free_all(headerlist);
 }
@@ -315,6 +316,18 @@ size_t Http::priv::form_file_read_cb(char *buffer, size_t size, size_t nitems, v
 	return f->ifs.gcount();
 }
 
+int Http::priv::form_file_seek_cb(void *userp, curl_off_t offset, int origin)
+{
+	// curl rewinds a part to send it again; offset counts from the start of the part.
+	auto f = reinterpret_cast<form_file*>(userp);
+	if (origin != SEEK_SET || offset < 0) {
+		return CURL_SEEKFUNC_CANTSEEK;
+	}
+	f->ifs.clear();
+	f->ifs.seekg(f->init_offset + static_cast<boost::filesystem::ifstream::off_type>(offset));
+	return f->ifs.fail() ? CURL_SEEKFUNC_FAIL : CURL_SEEKFUNC_OK;
+}
+
 size_t Http::priv::headers_cb(char *buffer, size_t size, size_t nitems, void *userp)
 {
 	auto self = static_cast<priv*>(userp);
@@ -338,8 +351,13 @@ void Http::priv::set_timeout_max(long timeout)
 
 void Http::priv::form_add_file(const char *name, const fs::path &path, const char* filename, boost::filesystem::ifstream::off_type offset, size_t length)
 {
-	// We can't use CURLFORM_FILECONTENT, because curl doesn't support Unicode filenames on Windows
-	// and so we use CURLFORM_STREAM with boost ifstream to read the file.
+	// We can't use curl_mime_filedata, because curl doesn't support Unicode filenames on Windows
+	// and so we stream the part from a boost ifstream.
+	//
+	// The part is a mime part with a seek callback, not a CURLFORM_STREAM form part: curl gives
+	// the latter no way to rewind, so anything that makes it send the body again (a 307/308
+	// redirect from a proxy, an auth round trip, a retry on a dropped connection) failed with
+	// "Send failed since rewinding of the data stream failed" (CURLE_SEND_FAIL_REWIND, error 65).
 
 	std::string filename_str;
 	if (filename == nullptr) {
@@ -356,26 +374,26 @@ void Http::priv::form_add_file(const char *name, const fs::path &path, const cha
     }
     f.ifs.seekg(offset);
 
-	if (filename != nullptr) {
-		::curl_formadd(&form, &form_end,
-			CURLFORM_COPYNAME, name,
-			CURLFORM_FILENAME, filename,
-			CURLFORM_CONTENTTYPE, "application/octet-stream",
-			CURLFORM_STREAM, static_cast<void*>(&f),
-			CURLFORM_CONTENTSLENGTH, static_cast<long>(size),
-			CURLFORM_END
-		);
-	}
+	form_fields.push_back(std::string(name) + "=@" + filename);
+	curl_mimepart *part = curl_mime_addpart(mime_form());
+	curl_mime_name(part, name);
+	curl_mime_filename(part, filename);
+	curl_mime_type(part, "application/octet-stream");
+	curl_mime_data_cb(part, static_cast<curl_off_t>(size), form_file_read_cb, form_file_seek_cb, nullptr, static_cast<void*>(&f));
 }
 
-void Http::priv::mime_form_add_text(const char* name, const char* value)
+curl_mime* Http::priv::mime_form()
 {
 	if (!mime) {
 		mime = curl_mime_init(curl);
 	}
+	return mime;
+}
 
+void Http::priv::mime_form_add_text(const char* name, const char* value)
+{
 	curl_mimepart *part;
-	part = curl_mime_addpart(mime);
+	part = curl_mime_addpart(mime_form());
 	curl_mime_name(part, name);
 	curl_mime_type(part, "multipart/form-data");
 	curl_mime_data(part, value, CURL_ZERO_TERMINATED);
@@ -383,12 +401,8 @@ void Http::priv::mime_form_add_text(const char* name, const char* value)
 
 void Http::priv::mime_form_add_file(const char* name, const char* path)
 {
-	if (!mime) {
-		mime = curl_mime_init(curl);
-	}
-
 	curl_mimepart* part;
-	part = curl_mime_addpart(mime);
+	part = curl_mime_addpart(mime_form());
 	curl_mime_name(part, "file");
 	curl_mime_type(part, "multipart/form-data");
 	curl_mime_filedata(part, path);
@@ -417,6 +431,9 @@ void Http::priv::set_put_body(const fs::path &path)
         putFile = std::make_unique<form_file>(path, 0, 0);
 		::curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
 		::curl_easy_setopt(curl, CURLOPT_READDATA, (void *) (putFile.get()));
+		// So curl can send the body again after a redirect, as it does for a multipart file part.
+		::curl_easy_setopt(curl, CURLOPT_SEEKFUNCTION, form_file_seek_cb);
+		::curl_easy_setopt(curl, CURLOPT_SEEKDATA, (void *) (putFile.get()));
 		::curl_easy_setopt(curl, CURLOPT_INFILESIZE, filesize);
 	}
 }
@@ -474,10 +491,6 @@ void Http::priv::http_perform()
 		::curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headerlist);
 	}
 
-	if (form != nullptr) {
-		::curl_easy_setopt(curl, CURLOPT_HTTPPOST, form);
-	}
-
 	if (mime != nullptr) {
 		::curl_easy_setopt(curl, CURLOPT_MIMEPOST, mime);
 	}
@@ -485,10 +498,10 @@ void Http::priv::http_perform()
 	if (!postfields.empty()) {
 		::curl_easy_setopt(curl, CURLOPT_POSTFIELDS, postfields.c_str());
 		::curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, postfields.size());
-	} else if (method == "POST" && form == nullptr && mime == nullptr) {
+	} else if (method == "POST" && mime == nullptr) {
 		// A POST with no body. Without CURLOPT_POSTFIELDS, curl takes the request body from
 		// the read callback, but form_file_read_cb only has a usable user pointer for a PUT
-		// (set_put_body) or a streamed multipart part (form_add_file); for an empty POST it
+		// (set_put_body); for an empty POST it
 		// dereferences libcurl's default READDATA as a form_file and crashes. Point curl at a
 		// zero-length body so the read callback is never used.
 		::curl_easy_setopt(curl, CURLOPT_POSTFIELDS, postfields.c_str());
@@ -664,15 +677,17 @@ Http& Http::tls_verify(bool enable)
 
 Http& Http::form_clear() {
 	if (p) {
-        if (p->form) {
-            ::curl_formfree(p->form);
-            p->form     = nullptr;
-            p->form_end = nullptr;
+        if (p->mime) {
+            // Unset first: curl must not keep a pointer to a freed mime body.
+            ::curl_easy_setopt(p->curl, CURLOPT_MIMEPOST, nullptr);
+            ::curl_mime_free(p->mime);
+            p->mime = nullptr;
         }
 		for (auto &f : p->form_files) {
 			f.ifs.close();
 		}
 		p->form_files.clear();
+		p->form_fields.clear();
 
 	}
 	return *this;
@@ -681,11 +696,11 @@ Http& Http::form_clear() {
 Http& Http::form_add(const std::string &name, const std::string &contents)
 {
 	if (p) {
-		::curl_formadd(&p->form, &p->form_end,
-			CURLFORM_COPYNAME, name.c_str(),
-			CURLFORM_COPYCONTENTS, contents.c_str(),
-			CURLFORM_END
-		);
+		// In the same mime body as the file parts.
+		p->form_fields.push_back(name + "=" + contents);
+		curl_mimepart *part = curl_mime_addpart(p->mime_form());
+		curl_mime_name(part, name.c_str());
+		curl_mime_data(part, contents.c_str(), CURL_ZERO_TERMINATED);
 	}
 
 	return *this;
@@ -844,20 +859,9 @@ void Http::print() const
 		header = header->next;
 	}
 
-	// Form fields (multipart) - iterate through curl_httppost
-	::curl_httppost *formpost = p->form;
-	while (formpost) {
-		if (formpost->showfilename) {
-			// File upload (showfilename is set when CURLFORM_FILENAME is used)
-			cmd << " \\\n  -F '" << formpost->name << "=@" << formpost->showfilename << "'";
-		} else if (formpost->contents) {
-			// Regular form field with contents
-			cmd << " \\\n  -F '" << formpost->name << "=" << formpost->contents << "'";
-		} else {
-			// Stream or other type without direct contents
-			cmd << " \\\n  -F '" << formpost->name << "=<data>'";
-		}
-		formpost = formpost->next;
+	// Form fields (multipart)
+	for (const std::string &field : p->form_fields) {
+		cmd << " \\\n  -F '" << field << "'";
 	}
 
 	// Post body
